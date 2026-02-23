@@ -170,3 +170,20 @@
   - Smoke test with full dataset (70k samples) at batch_size=2 on MPS is impractical — verify startup correctness instead
   - CLI section numbered as #10 after checkpointing (#8) and training loops (#9)
 ---
+
+## 2026-02-23 - US-010
+- What was implemented
+  - Updated run_training.sh to call `python finetune/train_siglip2.py` instead of old CLIP scripts
+  - Removed original/generalized mode selection logic (SCRIPT_TYPE variable, if/elif/else block)
+  - Kept conda activation: `source ~/miniconda3/etc/profile.d/conda.sh && conda activate siglip2`
+  - Kept data directory validation (kaggle-data/train and kaggle-data/valid checks)
+  - All CLI arguments passed through via `"$@"` to the Python script
+  - Updated banner text, model path references to SigLIP2 equivalents
+- Files changed
+  - run_training.sh (rewrote for SigLIP2, removed mode selection, added $@ passthrough)
+  - prd.json (US-010 passes: true)
+- **Learnings for future iterations:**
+  - `"$@"` properly passes all CLI arguments including those with spaces/special chars
+  - `bash -n` can validate shell script syntax without executing
+  - The old script had "next steps" referencing test_generalization.py — removed since it's a CLIP artifact
+---
