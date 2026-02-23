@@ -376,7 +376,45 @@ def create_optimizer_and_scheduler(
 
 
 # ====================================================
-# 8. Training and Validation Loops
+# 8. Checkpointing
+# ====================================================
+
+def save_checkpoint(
+    path: str,
+    epoch: int,
+    vision_encoder: nn.Module,
+    optimizer: AdamW,
+    scheduler: LambdaLR,
+    train_loss: float,
+    val_loss: float,
+    config: Dict,
+) -> None:
+    """Save a training checkpoint.
+
+    Args:
+        path: File path to save the checkpoint.
+        epoch: Current epoch number.
+        vision_encoder: Vision encoder to save state_dict from.
+        optimizer: Optimizer to save state from.
+        scheduler: Scheduler to save state from.
+        train_loss: Training loss at this checkpoint.
+        val_loss: Validation loss at this checkpoint.
+        config: Full training configuration dict.
+    """
+    checkpoint = {
+        "epoch": epoch,
+        "vision_encoder_state_dict": vision_encoder.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "scheduler_state_dict": scheduler.state_dict(),
+        "train_loss": train_loss,
+        "val_loss": val_loss,
+        "config": config,
+    }
+    torch.save(checkpoint, path)
+
+
+# ====================================================
+# 9. Training and Validation Loops
 # ====================================================
 
 def train_one_epoch(
@@ -524,6 +562,7 @@ def train(
     batch_size: int = 32,
     lr: float = 5e-5,
     data_dir: str = "kaggle-data",
+    output_dir: str = "checkpoints",
     grad_accum_steps: int = 8,
     temperature: float = 0.07,
     reg_lambda: float = 0.1,
@@ -539,6 +578,7 @@ def train(
         batch_size: Batch size per step.
         lr: Base learning rate.
         data_dir: Root data directory containing train/ and valid/ subdirs.
+        output_dir: Directory for saving checkpoints.
         grad_accum_steps: Gradient accumulation steps.
         temperature: SupCon loss temperature.
         reg_lambda: Regularization loss weight.
@@ -550,9 +590,29 @@ def train(
     device = get_device()
     print(f"Using device: {device}")
 
+    # Create output directory for checkpoints
+    os.makedirs(output_dir, exist_ok=True)
+
+    # Build config dict for checkpoint metadata
+    config = {
+        "epochs": epochs,
+        "batch_size": batch_size,
+        "lr": lr,
+        "data_dir": data_dir,
+        "output_dir": output_dir,
+        "grad_accum_steps": grad_accum_steps,
+        "temperature": temperature,
+        "reg_lambda": reg_lambda,
+        "ce_weight": ce_weight,
+        "lr_decay_factor": lr_decay_factor,
+        "warmup_steps": warmup_steps,
+        "num_workers": num_workers,
+    }
+
     # Auto-set num_workers to 0 for MPS (multiprocessing not well supported)
     if device.type == "mps":
         num_workers = 0
+        config["num_workers"] = 0
         print("MPS detected: setting num_workers=0")
 
     # Load normalization stats and create datasets
@@ -637,6 +697,12 @@ def train(
         improved = val_loss < best_val_loss
         if improved:
             best_val_loss = val_loss
+            best_path = os.path.join(output_dir, "siglip2_plant_best.pt")
+            save_checkpoint(
+                best_path, epoch, vision_encoder, optimizer, scheduler,
+                train_loss, val_loss, config,
+            )
+            print(f"  Best model saved to {best_path}")
 
         print(
             f"Epoch {epoch}/{epochs} | "
@@ -645,3 +711,12 @@ def train(
             f"lr: {current_lr:.2e} | "
             f"time: {epoch_time:.1f}s"
         )
+
+    # Save final model after all epochs
+    final_path = os.path.join(output_dir, "siglip2_plant_final.pt")
+    save_checkpoint(
+        final_path, epochs, vision_encoder, optimizer, scheduler,
+        train_loss, val_loss, config,
+    )
+    print(f"\nFinal model saved to {final_path}")
+    print(f"Best validation loss: {best_val_loss:.4f}")
