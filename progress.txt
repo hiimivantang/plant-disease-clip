@@ -187,3 +187,40 @@
   - `bash -n` can validate shell script syntax without executing
   - The old script had "next steps" referencing test_generalization.py — removed since it's a CLIP artifact
 ---
+
+## 2026-02-23 - US-011
+- What was implemented
+  - Deleted finetune/train_supcon_clip_fixed.py
+  - Deleted finetune/train_supcon_clip_generalized.py
+  - Deleted finetune/GENERALIZATION_GUIDE.md
+  - Verified no remaining open_clip imports in any Python file
+- Files changed
+  - finetune/train_supcon_clip_fixed.py (deleted)
+  - finetune/train_supcon_clip_generalized.py (deleted)
+  - finetune/GENERALIZATION_GUIDE.md (deleted)
+- **Learnings for future iterations:**
+  - The only open_clip references were in the two deleted training scripts — clean removal
+  - git rm handles both staging and deletion in one step
+---
+
+## 2026-02-23 - US-012
+- What was implemented
+  - Rewrote README.md for SigLIP2 migration:
+    - Replaced all CLIP, ViT-L-14, ViT-B-32, open_clip references with SigLIP2 equivalents
+    - Updated model loading example to use AutoModel.from_pretrained('google/siglip2-base-patch16-224') with vision_model extraction
+    - Updated HuggingFace model reference to note SigLIP2 base
+    - Added architecture table: 12 layers, ~86M params, patch16, 224x224, sigmoid loss
+    - Replaced dual training mode docs (original/generalized) with single script + CLI args table
+    - Updated training instructions to reference finetune/train_siglip2.py with all 12 CLI arguments
+    - Updated environment setup to reference siglip2 conda env with Python 3.11 and verification steps
+    - Updated project structure to show train_siglip2.py (removed deleted CLIP files)
+    - Updated checkpoint filenames (siglip2_plant_best.pt, siglip2_plant_final.pt)
+    - Updated acknowledgments (Google SigLIP2, HuggingFace Transformers) and references (SigLIP2 paper)
+- Files changed
+  - README.md (full rewrite for SigLIP2)
+  - prd.json (US-012 passes: true)
+- **Learnings for future iterations:**
+  - Use AutoImageProcessor (not AutoProcessor) for SigLIP2 image preprocessing — AutoProcessor fails on tokenizer init
+  - The checkpoint loads vision_encoder_state_dict (not model_state_dict) — must match save_checkpoint() key names
+  - SigLIP2 paper arxiv: 2502.14786, original SigLIP paper: 2303.15343
+---
