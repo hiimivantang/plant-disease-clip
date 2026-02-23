@@ -1,11 +1,14 @@
+import copy
 import os
 from typing import List, Tuple
 
 import torch
+import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.data import Dataset
 from torchvision import transforms
 from PIL import Image
-from transformers import AutoImageProcessor
+from transformers import AutoImageProcessor, AutoModel
 
 
 # ====================================================
@@ -98,3 +101,62 @@ class PlantDiseaseDataset(Dataset):
         image = Image.open(img_path).convert("RGB")
         pixel_values = self.transform(image)
         return pixel_values, label
+
+
+# ====================================================
+# 4. Device Detection
+# ====================================================
+
+def get_device() -> torch.device:
+    """Auto-detect device: CUDA > MPS > CPU."""
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+# ====================================================
+# 5. SigLIP2 Model Loading and Vision Encoder
+# ====================================================
+
+def load_siglip2_vision_encoder(
+    device: torch.device,
+) -> Tuple[nn.Module, nn.Module]:
+    """Load SigLIP2 and extract vision encoder with a frozen copy.
+
+    Returns:
+        vision_encoder: The trainable vision encoder (moved to device).
+        frozen_encoder: A frozen deep copy for regularization loss.
+    """
+    model = AutoModel.from_pretrained("google/siglip2-base-patch16-224")
+    vision_encoder = model.vision_model
+
+    # Create frozen copy for regularization before moving to device
+    frozen_encoder = copy.deepcopy(vision_encoder)
+    for param in frozen_encoder.parameters():
+        param.requires_grad = False
+    frozen_encoder.eval()
+
+    vision_encoder.to(device)
+    frozen_encoder.to(device)
+
+    return vision_encoder, frozen_encoder
+
+
+def extract_embeddings(
+    vision_encoder: nn.Module, pixel_values: torch.Tensor
+) -> torch.Tensor:
+    """Extract 768-dimensional L2-normalized embeddings from vision encoder.
+
+    Args:
+        vision_encoder: SigLIP2 vision encoder module.
+        pixel_values: Batch of images [B, 3, 224, 224].
+
+    Returns:
+        L2-normalized embeddings of shape [B, 768].
+    """
+    outputs = vision_encoder(pixel_values=pixel_values)
+    embeddings = outputs.pooler_output  # [B, 768]
+    embeddings = F.normalize(embeddings, p=2, dim=-1)
+    return embeddings

@@ -1,0 +1,203 @@
+{
+  "project": "plant-disease-clip",
+  "branchName": "ralph/siglip2-migration",
+  "description": "Migrate from CLIP to SigLIP2 (google/siglip2-base-patch16-224) for plant disease fine-tuning. Replace open_clip_torch with HuggingFace transformers, redesign training pipeline with combined SupCon + CE + regularization loss, and remove all CLIP-specific code.",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Create new conda environment for SigLIP2",
+      "description": "As a developer, I want a fresh conda environment so that SigLIP2 dependencies are isolated and do not conflict with the old CLIP setup.",
+      "acceptanceCriteria": [
+        "New conda environment created named 'siglip2' with Python 3.11: conda create -n siglip2 python=3.11 -y",
+        "run_training.sh updated to activate 'siglip2' environment instead of 'test' (source ~/miniconda3/etc/profile.d/conda.sh && conda activate siglip2)",
+        "README.md environment setup section updated to reference 'siglip2' conda environment",
+        "Typecheck passes"
+      ],
+      "priority": 1,
+      "passes": true,
+      "notes": ""
+    },
+    {
+      "id": "US-002",
+      "title": "Update requirements.txt and verify dependencies install correctly",
+      "description": "As a developer, I need the correct dependencies in requirements.txt and verified working in the new conda environment before writing any SigLIP2 code.",
+      "acceptanceCriteria": [
+        "transformers package added with version >= 4.49.0 (SigLIP2 support required)",
+        "open_clip_torch removed from requirements.txt",
+        "All other existing dependencies remain (torch, torchvision, tqdm, pillow, numpy, etc.)",
+        "pip install -r requirements.txt succeeds without errors in the siglip2 conda environment",
+        "Verify key imports work: run python -c 'from transformers import AutoModel, AutoProcessor; print(AutoModel.from_pretrained(\"google/siglip2-base-patch16-224\"))' without error",
+        "Verify torch is functional: run python -c 'import torch; print(torch.__version__); print(torch.backends.mps.is_available() if hasattr(torch.backends, \"mps\") else torch.cuda.is_available())'",
+        "Typecheck passes"
+      ],
+      "priority": 2,
+      "passes": true,
+      "notes": ""
+    },
+    {
+      "id": "US-003",
+      "title": "Create PlantDiseaseDataset class and data augmentation pipeline",
+      "description": "As a developer, I want a dataset class and augmentation pipeline compatible with SigLIP2 so that images are properly loaded, augmented, and preprocessed for training.",
+      "acceptanceCriteria": [
+        "New file finetune/train_siglip2.py created with PlantDiseaseDataset class",
+        "Dataset loads images from kaggle-data/train and kaggle-data/valid directory structure",
+        "Class labels parsed from directory names using the ___ (triple underscore) convention",
+        "Training augmentations: RandomResizedCrop(224, scale=(0.5, 1.0)), RandomHorizontalFlip, RandomVerticalFlip(p=0.3), ColorJitter(brightness=0.4, contrast=0.4, saturation=0.4, hue=0.1), RandomRotation(30), RandomGrayscale(p=0.1)",
+        "Validation transforms: Resize(224) + CenterCrop(224) only",
+        "SigLIP2 processor normalization stats extracted from AutoProcessor and applied after augmentation",
+        "Dataset returns (pixel_values_tensor, label_index) tuples",
+        "Typecheck passes"
+      ],
+      "priority": 3,
+      "passes": true,
+      "notes": ""
+    },
+    {
+      "id": "US-004",
+      "title": "Implement SigLIP2 model loading and vision encoder extraction",
+      "description": "As a developer, I want the SigLIP2 model loaded and the vision encoder extracted so that I can fine-tune it for plant disease embeddings.",
+      "acceptanceCriteria": [
+        "In finetune/train_siglip2.py, load google/siglip2-base-patch16-224 via AutoModel.from_pretrained()",
+        "Extract vision encoder via model.vision_model for fine-tuning",
+        "Create a frozen copy of the original vision encoder for regularization loss",
+        "Auto-detect device priority: CUDA > MPS > CPU",
+        "Move model to detected device",
+        "Produces 768-dimensional L2-normalized embeddings from vision encoder output",
+        "Typecheck passes"
+      ],
+      "priority": 4,
+      "passes": true,
+      "notes": ""
+    },
+    {
+      "id": "US-005",
+      "title": "Implement loss functions: SupCon + cross-entropy + regularization",
+      "description": "As a developer, I want the combined loss function so that the model learns discriminative embeddings and class boundaries while staying close to the pretrained representation.",
+      "acceptanceCriteria": [
+        "Supervised contrastive loss (SupCon) implemented with configurable temperature (default 0.07)",
+        "Cross-entropy classification head added as auxiliary loss: a linear layer mapping 768-dim embeddings to num_classes",
+        "Regularization loss implemented as MSE between fine-tuned and frozen original embeddings",
+        "Total loss = supcon_loss + ce_weight * ce_loss + reg_lambda * reg_loss",
+        "All loss weights configurable via function/constructor parameters",
+        "Typecheck passes"
+      ],
+      "priority": 5,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-006",
+      "title": "Implement layer-wise learning rates and optimizer setup",
+      "description": "As a developer, I want layer-wise learning rate decay across SigLIP2's 12 transformer layers so that earlier layers change less than later layers.",
+      "acceptanceCriteria": [
+        "Parameter groups created for each of SigLIP2's 12 vision transformer encoder layers",
+        "Layer-wise LR decay: layer i gets lr * (decay_factor ^ (num_layers - 1 - i)), with decay_factor default 0.8",
+        "Final layer norm and any head layers get the base learning rate (default 5e-5)",
+        "AdamW optimizer with weight_decay=1e-4",
+        "CosineAnnealingLR scheduler with optional linear warmup steps (default 100)",
+        "Gradient accumulation supported with configurable steps (default 8)",
+        "Typecheck passes"
+      ],
+      "priority": 6,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-007",
+      "title": "Implement training and validation loops with mixed precision",
+      "description": "As a developer, I want the core training loop so that the model fine-tunes on the plant disease dataset with proper gradient handling and validation.",
+      "acceptanceCriteria": [
+        "Training loop iterates over epochs, batches with gradient accumulation",
+        "Mixed precision training via torch.amp.autocast on CUDA (disabled on MPS/CPU)",
+        "GradScaler used for mixed precision gradient scaling on CUDA",
+        "Validation loop runs after each epoch with torch.no_grad()",
+        "Per-epoch metrics printed: train_loss, val_loss, learning_rate, epoch_time",
+        "Progress bars with tqdm for both train and validation loops",
+        "num_workers auto-set to 0 for MPS devices, configurable otherwise (default 4)",
+        "Typecheck passes"
+      ],
+      "priority": 7,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-008",
+      "title": "Implement checkpointing and best model tracking",
+      "description": "As a developer, I want model checkpointing so that I can resume training and load the best model for inference.",
+      "acceptanceCriteria": [
+        "Checkpoints saved to configurable output directory (default checkpoints/)",
+        "Best model saved as siglip2_plant_best.pt when validation loss improves",
+        "Final model saved as siglip2_plant_final.pt after last epoch",
+        "Checkpoint dict contains: epoch, vision_encoder state_dict, optimizer state, scheduler state, train_loss, val_loss, and full training config dict",
+        "checkpoints/ directory created automatically if it does not exist",
+        "Typecheck passes"
+      ],
+      "priority": 8,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-009",
+      "title": "Add CLI arguments via argparse",
+      "description": "As a developer, I want command-line arguments to configure all training hyperparameters without editing the script.",
+      "acceptanceCriteria": [
+        "argparse used with these arguments: --epochs (default 10), --batch-size (default 32), --lr (default 5e-5), --data-dir (default kaggle-data), --output-dir (default checkpoints), --grad-accum-steps (default 8), --temperature (default 0.07), --reg-lambda (default 0.1), --ce-weight (default 0.5), --lr-decay-factor (default 0.8), --warmup-steps (default 100), --num-workers (default 4)",
+        "Full configuration printed at the start of training (all arg values)",
+        "main() function wired up with if __name__ == '__main__' block",
+        "Script runs end-to-end: python finetune/train_siglip2.py --epochs 1 --batch-size 2 completes without error (smoke test)",
+        "Typecheck passes"
+      ],
+      "priority": 9,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-010",
+      "title": "Update run_training.sh for SigLIP2",
+      "description": "As a developer, I want the shell launcher script updated to run the new SigLIP2 training script.",
+      "acceptanceCriteria": [
+        "run_training.sh calls python finetune/train_siglip2.py instead of CLIP scripts",
+        "Removed the original vs generalized mode selection logic (single script now)",
+        "Retains conda environment activation using siglip2 env (source ~/miniconda3/etc/profile.d/conda.sh && conda activate siglip2)",
+        "Retains data directory validation (checks kaggle-data/train and kaggle-data/valid exist)",
+        "Passes through any CLI arguments via $@ to the Python script",
+        "Typecheck passes"
+      ],
+      "priority": 10,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-011",
+      "title": "Remove CLIP-specific files",
+      "description": "As a developer, I want old CLIP training files removed so the codebase only contains SigLIP2 code.",
+      "acceptanceCriteria": [
+        "finetune/train_supcon_clip_fixed.py deleted",
+        "finetune/train_supcon_clip_generalized.py deleted",
+        "finetune/GENERALIZATION_GUIDE.md deleted",
+        "No remaining imports of open_clip in any Python file",
+        "Typecheck passes"
+      ],
+      "priority": 11,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-012",
+      "title": "Update README.md for SigLIP2",
+      "description": "As a developer, I want the README updated to reflect the SigLIP2 migration so that documentation is accurate.",
+      "acceptanceCriteria": [
+        "All references to CLIP, ViT-L-14, ViT-B-32, and open_clip replaced with SigLIP2 equivalents",
+        "Model loading example updated to use AutoModel.from_pretrained('google/siglip2-base-patch16-224') and model.get_image_features()",
+        "Training instructions updated to reference finetune/train_siglip2.py with new CLI arguments",
+        "HuggingFace model reference updated from hiimivantang/plant-disease-clip-768dim to note SigLIP2 base",
+        "Architecture table or description updated: 12 layers, 86M params, patch16, sigmoid loss",
+        "Environment setup instructions reference siglip2 conda environment with install verification steps",
+        "Typecheck passes"
+      ],
+      "priority": 12,
+      "passes": false,
+      "notes": ""
+    }
+  ]
+}
