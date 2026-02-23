@@ -160,3 +160,110 @@ def extract_embeddings(
     embeddings = outputs.pooler_output  # [B, 768]
     embeddings = F.normalize(embeddings, p=2, dim=-1)
     return embeddings
+
+
+# ====================================================
+# 6. Loss Functions
+# ====================================================
+
+class SupConLoss(nn.Module):
+    """Supervised Contrastive Loss.
+
+    For each anchor, positives are other samples in the batch with the same label.
+    """
+
+    def __init__(self, temperature: float = 0.07) -> None:
+        super().__init__()
+        self.temperature = temperature
+
+    def forward(self, embeddings: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        """Compute supervised contrastive loss.
+
+        Args:
+            embeddings: L2-normalized embeddings [B, D].
+            labels: Class labels [B].
+
+        Returns:
+            Scalar loss.
+        """
+        device = embeddings.device
+        batch_size = embeddings.shape[0]
+
+        # Similarity matrix [B, B]
+        sim_matrix = torch.matmul(embeddings, embeddings.T) / self.temperature
+
+        # Mask of positive pairs (same label, excluding self)
+        labels = labels.view(-1, 1)
+        mask_pos = torch.eq(labels, labels.T).float().to(device)
+        mask_self = torch.eye(batch_size, device=device)
+        mask_pos = mask_pos - mask_self  # exclude self-comparisons
+
+        # Number of positives per anchor
+        num_positives = mask_pos.sum(dim=1)
+
+        # For numerical stability, subtract max from logits
+        logits_max = sim_matrix.max(dim=1, keepdim=True).values.detach()
+        logits = sim_matrix - logits_max
+
+        # Mask out self-similarity from denominator
+        exp_logits = torch.exp(logits) * (1 - mask_self)
+        log_prob = logits - torch.log(exp_logits.sum(dim=1, keepdim=True) + 1e-8)
+
+        # Mean log-likelihood over positives
+        mean_log_prob = (mask_pos * log_prob).sum(dim=1) / (num_positives + 1e-8)
+
+        # Only include anchors that have at least one positive
+        valid = (num_positives > 0).float()
+        loss = -(valid * mean_log_prob).sum() / (valid.sum() + 1e-8)
+
+        return loss
+
+
+class ClassificationHead(nn.Module):
+    """Linear classification head mapping embeddings to class logits."""
+
+    def __init__(self, embed_dim: int, num_classes: int) -> None:
+        super().__init__()
+        self.fc = nn.Linear(embed_dim, num_classes)
+
+    def forward(self, embeddings: torch.Tensor) -> torch.Tensor:
+        return self.fc(embeddings)
+
+
+def compute_regularization_loss(
+    finetuned_embeds: torch.Tensor, frozen_embeds: torch.Tensor
+) -> torch.Tensor:
+    """MSE between fine-tuned and frozen original embeddings."""
+    return F.mse_loss(finetuned_embeds, frozen_embeds)
+
+
+def compute_total_loss(
+    embeddings: torch.Tensor,
+    frozen_embeddings: torch.Tensor,
+    labels: torch.Tensor,
+    classification_head: ClassificationHead,
+    supcon_loss_fn: SupConLoss,
+    ce_weight: float = 0.5,
+    reg_lambda: float = 0.1,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute combined loss: SupCon + CE + regularization.
+
+    Args:
+        embeddings: L2-normalized embeddings from fine-tuned encoder [B, 768].
+        frozen_embeddings: L2-normalized embeddings from frozen encoder [B, 768].
+        labels: Class labels [B].
+        classification_head: Linear head for cross-entropy loss.
+        supcon_loss_fn: Supervised contrastive loss module.
+        ce_weight: Weight for cross-entropy loss.
+        reg_lambda: Weight for regularization loss.
+
+    Returns:
+        Tuple of (total_loss, supcon_loss, ce_loss, reg_loss).
+    """
+    supcon_loss = supcon_loss_fn(embeddings, labels)
+    ce_loss = F.cross_entropy(classification_head(embeddings), labels)
+    reg_loss = compute_regularization_loss(embeddings, frozen_embeddings)
+
+    total_loss = supcon_loss + ce_weight * ce_loss + reg_lambda * reg_loss
+
+    return total_loss, supcon_loss, ce_loss, reg_loss
