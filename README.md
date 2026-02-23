@@ -1,32 +1,48 @@
-# Plant Disease CLIP Fine-tuning
+# Plant Disease SigLIP2 Fine-tuning
 
-A fine-tuning implementation for OpenAI's CLIP model specialized for plant disease classification. This project uses supervised contrastive learning to adapt CLIP for accurate plant disease identification while maintaining generalization capabilities.
+A fine-tuning implementation using Google's SigLIP2 vision encoder for plant disease classification. This project uses supervised contrastive learning combined with cross-entropy and regularization losses to adapt SigLIP2 for accurate plant disease identification while maintaining generalization capabilities.
 
 ## Overview
 
-This project fine-tunes CLIP (Contrastive Language-Image Pre-training) models to classify plant diseases from images. It includes two training modes:
-- **Original Mode**: Aggressive fine-tuning optimized for the 38 training classes
-- **Generalized Mode**: Conservative fine-tuning with better generalization to unseen plant species
+This project fine-tunes SigLIP2 (`google/siglip2-base-patch16-224`) to classify plant diseases from images. The training pipeline uses a combined loss function:
+- **Supervised Contrastive Loss (SupCon)**: Learns discriminative embeddings by pulling same-class samples together
+- **Cross-Entropy Loss**: Auxiliary classification head for class boundary learning
+- **Regularization Loss**: MSE between fine-tuned and frozen embeddings to preserve pretrained representations
 
-**Pre-trained Model Available**: A fine-tuned CLIP ViT-L-14 model (768-dimensional embeddings) is available on HuggingFace: [hiimivantang/plant-disease-clip-768dim](https://huggingface.co/hiimivantang/plant-disease-clip-768dim)
+**Pre-trained Model Available**: A fine-tuned SigLIP2 model (768-dimensional embeddings) is available on HuggingFace: [hiimivantang/plant-disease-clip-768dim](https://huggingface.co/hiimivantang/plant-disease-clip-768dim) (SigLIP2 base)
+
+## Architecture
+
+| Property | Value |
+|---|---|
+| Base model | `google/siglip2-base-patch16-224` |
+| Architecture | Vision Transformer (ViT) |
+| Layers | 12 transformer encoder layers |
+| Parameters | ~86M |
+| Patch size | 16x16 |
+| Input resolution | 224x224 |
+| Embedding dimension | 768 |
+| Pretraining loss | Sigmoid loss (SigLIP) |
 
 ## Features
 
-- Supervised contrastive learning with CLIP
-- Dual training modes (original vs generalized)
+- Supervised contrastive learning with SigLIP2 vision encoder
+- Combined SupCon + cross-entropy + regularization loss
+- Layer-wise learning rate decay across 12 transformer layers
+- Mixed precision training (CUDA) with gradient accumulation
 - Support for multiple plant species and disease types
 - Easy dataset expansion with new plant-disease pairs
-- Checkpoint saving and model evaluation
+- Checkpoint saving and best model tracking
+- Full CLI argument support for all hyperparameters
 - Integration-ready for vector database applications
-- Pre-trained ViT-L-14 model available on HuggingFace
 
 ## Installation
 
 ### Prerequisites
 
-- Python 3.8+
-- CUDA-compatible GPU (recommended)
-- Conda or virtualenv
+- Python 3.11+
+- CUDA-compatible GPU (recommended), Apple Silicon MPS, or CPU
+- Conda
 
 ### Setup
 
@@ -47,21 +63,31 @@ conda activate siglip2
 pip install -r requirements.txt
 ```
 
+4. Verify the installation:
+```bash
+# Verify SigLIP2 model loads
+python -c "from transformers import AutoModel, AutoProcessor; print(AutoModel.from_pretrained('google/siglip2-base-patch16-224'))"
+
+# Verify torch and device availability
+python -c "import torch; print(f'torch {torch.__version__}'); print(f'CUDA: {torch.cuda.is_available()}'); print(f'MPS: {torch.backends.mps.is_available() if hasattr(torch.backends, \"mps\") else False}')"
+```
+
 ## Using Pre-trained Model
 
-A fine-tuned CLIP ViT-L-14 model is available on HuggingFace and ready to use without training:
+A fine-tuned SigLIP2 model is available on HuggingFace and ready to use without training:
 
-**Model**: [hiimivantang/plant-disease-clip-768dim](https://huggingface.co/hiimivantang/plant-disease-clip-768dim)
+**Model**: [hiimivantang/plant-disease-clip-768dim](https://huggingface.co/hiimivantang/plant-disease-clip-768dim) (SigLIP2 base)
 
 ### Quick Start with Pre-trained Model
 
 ```python
-from transformers import CLIPProcessor, CLIPModel
+import torch
+from transformers import AutoModel, AutoImageProcessor
 from PIL import Image
 
-# Load the pre-trained model from HuggingFace
-model = CLIPModel.from_pretrained("hiimivantang/plant-disease-clip-768dim")
-processor = CLIPProcessor.from_pretrained("hiimivantang/plant-disease-clip-768dim")
+# Load SigLIP2 model and processor
+model = AutoModel.from_pretrained("google/siglip2-base-patch16-224")
+processor = AutoImageProcessor.from_pretrained("google/siglip2-base-patch16-224")
 
 # Load and process an image
 image = Image.open("path/to/plant_image.jpg")
@@ -69,13 +95,14 @@ inputs = processor(images=image, return_tensors="pt")
 
 # Generate embeddings
 with torch.no_grad():
-    image_features = model.get_image_features(**inputs)
+    outputs = model.vision_model(pixel_values=inputs["pixel_values"])
+    image_features = outputs.pooler_output  # 768-dimensional embedding
 
 # image_features is a 768-dimensional embedding ready for similarity search
 ```
 
 **Model Details:**
-- Architecture: ViT-L-14
+- Architecture: SigLIP2 ViT base patch16 (12 layers, ~86M params)
 - Embedding dimension: 768
 - Fine-tuned on plant disease dataset
 - Ready for inference and vector database integration
@@ -190,60 +217,62 @@ The training script automatically detects all subdirectories, so no code changes
 
 ### Quick Start
 
-Run training with the default generalized mode:
+Run training with default settings:
 ```bash
 bash run_training.sh
 ```
 
-### Training Modes
+### CLI Arguments
 
-#### 1. Generalized Mode (Recommended)
-Best for diverse datasets and better generalization to unseen plants:
+All hyperparameters are configurable via command-line arguments:
+
 ```bash
-bash run_training.sh generalized
+python finetune/train_siglip2.py \
+  --epochs 10 \
+  --batch-size 32 \
+  --lr 5e-5 \
+  --data-dir kaggle-data \
+  --output-dir checkpoints \
+  --grad-accum-steps 8 \
+  --temperature 0.07 \
+  --reg-lambda 0.1 \
+  --ce-weight 0.5 \
+  --lr-decay-factor 0.8 \
+  --warmup-steps 100 \
+  --num-workers 4
 ```
 
-**Characteristics:**
-- Epochs: 5
-- Learning rate: 5e-5
-- Includes regularization
-- Better zero-shot performance on new plants
-- More conservative fine-tuning
+| Argument | Default | Description |
+|---|---|---|
+| `--epochs` | 10 | Number of training epochs |
+| `--batch-size` | 32 | Batch size per step |
+| `--lr` | 5e-5 | Base learning rate |
+| `--data-dir` | kaggle-data | Root data directory |
+| `--output-dir` | checkpoints | Checkpoint output directory |
+| `--grad-accum-steps` | 8 | Gradient accumulation steps |
+| `--temperature` | 0.07 | SupCon loss temperature |
+| `--reg-lambda` | 0.1 | Regularization loss weight |
+| `--ce-weight` | 0.5 | Cross-entropy loss weight |
+| `--lr-decay-factor` | 0.8 | Layer-wise LR decay factor |
+| `--warmup-steps` | 100 | LR warmup steps |
+| `--num-workers` | 4 | DataLoader workers (auto-set to 0 for MPS) |
 
-#### 2. Original Mode
-Aggressive fine-tuning optimized for the training classes:
+You can also pass arguments through `run_training.sh`:
 ```bash
-bash run_training.sh original
-```
-
-**Characteristics:**
-- Epochs: 10
-- Learning rate: 1e-4
-- Higher accuracy on training classes
-- May overfit on limited data
-
-### Manual Training
-
-You can also run training scripts directly:
-
-```bash
-# Generalized mode
-python finetune/train_supcon_clip_generalized.py
-
-# Original mode
-python finetune/train_supcon_clip_fixed.py
+bash run_training.sh --epochs 5 --batch-size 16
 ```
 
 ### Training Output
 
 During training, you'll see:
-- Loss metrics per epoch
-- Validation accuracy
+- Full configuration printed at startup
+- Loss metrics per epoch (train_loss, val_loss, learning_rate, epoch_time)
+- Progress bars for training and validation
 - Checkpoint saving notifications
 
 Checkpoints are saved to `checkpoints/`:
-- `supcon_clip_*_best.pt` - Best model based on validation accuracy
-- `supcon_clip_*_final.pt` - Final model after all epochs
+- `siglip2_plant_best.pt` - Best model based on validation loss
+- `siglip2_plant_final.pt` - Final model after all epochs
 
 ## Project Structure
 
@@ -254,9 +283,7 @@ plant-disease-clip/
 │   ├── valid/            # Validation images
 │   └── test/             # Test images
 ├── finetune/             # Training scripts
-│   ├── train_supcon_clip_fixed.py          # Original training mode
-│   ├── train_supcon_clip_generalized.py    # Generalized training mode
-│   └── GENERALIZATION_GUIDE.md             # Detailed training guide
+│   └── train_siglip2.py  # SigLIP2 fine-tuning script
 ├── checkpoints/          # Saved model checkpoints (created during training)
 ├── run_training.sh       # Main training launcher script
 ├── requirements.txt      # Python dependencies
@@ -274,18 +301,16 @@ After training, you can use the model for:
 Example loading a checkpoint:
 ```python
 import torch
-from open_clip import create_model_and_transforms
+from transformers import AutoModel
 
-# Load model
-model, preprocess_train, preprocess_val = create_model_and_transforms(
-    'ViT-B-32',
-    pretrained='openai'
-)
+# Load SigLIP2 vision encoder
+model = AutoModel.from_pretrained("google/siglip2-base-patch16-224")
+vision_encoder = model.vision_model
 
 # Load fine-tuned weights
-checkpoint = torch.load('checkpoints/supcon_clip_generalized_best.pt')
-model.load_state_dict(checkpoint['model_state_dict'])
-model.eval()
+checkpoint = torch.load("checkpoints/siglip2_plant_best.pt")
+vision_encoder.load_state_dict(checkpoint["vision_encoder_state_dict"])
+vision_encoder.eval()
 
 # Use for inference or embedding extraction
 ```
@@ -294,18 +319,18 @@ model.eval()
 
 ### Data Not Found Error
 ```
-⚠  Training data not found at kaggle-data/train
+Training data not found at kaggle-data/train
 ```
 **Solution**: Ensure the `kaggle-data/train` and `kaggle-data/valid` directories exist and contain subdirectories with images.
 
 ### Out of Memory
-**Solution**: Reduce batch size in the training script or use a GPU with more memory.
+**Solution**: Reduce batch size via `--batch-size` or reduce gradient accumulation steps via `--grad-accum-steps`.
 
-### Poor Generalization
-**Solution**: Use the generalized training mode and ensure diverse training data.
+### MPS Device Issues
+**Solution**: The training script auto-sets `num_workers=0` and disables mixed precision on MPS. If you still have issues, try running on CPU with `PYTORCH_ENABLE_MPS_FALLBACK=1`.
 
 ### Conda Environment Issues
-**Solution**: Edit `run_training.sh` line 23 to match your conda installation path and environment name.
+**Solution**: Edit `run_training.sh` to match your conda installation path and environment name.
 
 ## Contributing
 
@@ -321,14 +346,14 @@ To contribute:
 
 ## Acknowledgments
 
-- OpenAI CLIP model
-- OpenCLIP implementation
+- Google SigLIP2 model
+- HuggingFace Transformers library
 - Plant disease dataset contributors
 - Kaggle plant disease datasets
 
 
 ## References
 
-- [OpenAI CLIP Paper](https://arxiv.org/abs/2103.00020)
-- [OpenCLIP Repository](https://github.com/mlfoundations/open_clip)
+- [SigLIP2: Multilingual Vision-Language Encoders](https://arxiv.org/abs/2502.14786)
+- [SigLIP: Sigmoid Loss for Language Image Pre-Training](https://arxiv.org/abs/2303.15343)
 - [Supervised Contrastive Learning](https://arxiv.org/abs/2004.11362)
