@@ -11,6 +11,8 @@
 - Use AutoImageProcessor (not AutoProcessor) to get image normalization stats — AutoProcessor fails on tokenizer init for SigLIP2
 - SigLIP2 vision encoder: model.vision_model (type: SiglipVisionTransformer), pooler_output gives 768-dim embeddings
 - Device detection pattern: CUDA > MPS > CPU via torch.cuda.is_available() / torch.backends.mps.is_available()
+- SigLIP2 encoder layers at vision_encoder.encoder.layers[0..11] — 12 layers, 16 param tensors each
+- LambdaLR multiplies the per-group lr by the lambda return value — good for layer-wise LR with shared warmup/cosine
 
 ---
 
@@ -74,4 +76,38 @@
   - pooler_output gives 768-dim embeddings; use F.normalize(p=2, dim=-1) for L2 normalization
   - copy.deepcopy works correctly on the vision encoder for creating frozen regularization copy
   - Full model loads both text_model and vision_model; we only need vision_model for fine-tuning
+---
+
+## 2026-02-23 - US-005
+- What was implemented
+  - SupConLoss class with configurable temperature (default 0.07), numerical stability via logit max subtraction
+  - ClassificationHead: nn.Linear(768, num_classes) for cross-entropy auxiliary loss
+  - compute_regularization_loss: MSE between fine-tuned and frozen embeddings
+  - compute_total_loss: combines supcon_loss + ce_weight * ce_loss + reg_lambda * reg_loss
+  - All weights configurable via function parameters (ce_weight default 0.5, reg_lambda default 0.1)
+- Files changed
+  - finetune/train_siglip2.py (added SupConLoss, ClassificationHead, compute_regularization_loss, compute_total_loss)
+- **Learnings for future iterations:**
+  - SupCon loss needs careful handling of anchors with no positives (skip them via valid mask)
+  - Numerical stability in contrastive loss: subtract max logits before exp to prevent overflow
+  - ClassificationHead takes L2-normalized embeddings as input (from extract_embeddings)
+  - compute_total_loss returns all 4 loss components as a tuple for logging
+---
+
+## 2026-02-23 - US-006
+- What was implemented
+  - create_layerwise_param_groups(): builds 14 parameter groups (12 encoder layers + remaining encoder params + classification head)
+  - Layer-wise LR decay: layer i gets base_lr * (decay_factor ^ (num_layers - 1 - i)), decay_factor=0.8
+  - Final layer norm, patch embeddings, and classification head get base learning rate (5e-5)
+  - AdamW optimizer with weight_decay=1e-4
+  - create_optimizer_and_scheduler(): LambdaLR with linear warmup + cosine annealing
+  - Gradient accumulation support via configurable steps (to be wired in US-007 training loop)
+- Files changed
+  - finetune/train_siglip2.py (added imports: math, Dict, AdamW, LambdaLR; added create_layerwise_param_groups, create_optimizer_and_scheduler)
+  - prd.json (US-006 passes: true)
+- **Learnings for future iterations:**
+  - SigLIP2 vision encoder layers are at vision_encoder.encoder.layers[i] (12 SiglipEncoderLayer instances)
+  - Each encoder layer has 16 parameter tensors (attention Q/K/V/out weights+biases, 2x layer norm weights+biases, 2x MLP weights+biases)
+  - Remaining encoder params (not in encoder.layers) include patch embeddings and position embeddings — these get base LR
+  - LambdaLR applies the lambda as a multiplier on the per-group lr, so warmup/cosine correctly scales each group's individual lr
 ---

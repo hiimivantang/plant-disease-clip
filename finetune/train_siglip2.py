@@ -1,10 +1,13 @@
 import copy
+import math
 import os
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.optim import AdamW
+from torch.optim.lr_scheduler import LambdaLR
 from torch.utils.data import Dataset
 from torchvision import transforms
 from PIL import Image
@@ -267,3 +270,104 @@ def compute_total_loss(
     total_loss = supcon_loss + ce_weight * ce_loss + reg_lambda * reg_loss
 
     return total_loss, supcon_loss, ce_loss, reg_loss
+
+
+# ====================================================
+# 7. Layer-wise Learning Rates and Optimizer
+# ====================================================
+
+def create_layerwise_param_groups(
+    vision_encoder: nn.Module,
+    classification_head: ClassificationHead,
+    base_lr: float = 5e-5,
+    lr_decay_factor: float = 0.8,
+    weight_decay: float = 1e-4,
+) -> List[Dict]:
+    """Create parameter groups with layer-wise learning rate decay.
+
+    SigLIP2's vision encoder has 12 transformer layers. Earlier layers get
+    lower learning rates: layer i gets lr * (decay_factor ^ (num_layers - 1 - i)).
+    The final layer norm and classification head get the base learning rate.
+
+    Args:
+        vision_encoder: SigLIP2 vision encoder module.
+        classification_head: Linear classification head.
+        base_lr: Base learning rate for the top layers.
+        lr_decay_factor: Multiplicative decay per layer (applied from top to bottom).
+        weight_decay: Weight decay for AdamW.
+
+    Returns:
+        List of parameter group dicts for the optimizer.
+    """
+    num_layers = 12
+    param_groups: List[Dict] = []
+    assigned_params: set = set()
+
+    # Encoder layers with decayed LR (layer 0 = earliest, layer 11 = latest)
+    for layer_idx in range(num_layers):
+        layer_lr = base_lr * (lr_decay_factor ** (num_layers - 1 - layer_idx))
+        layer_module = vision_encoder.encoder.layers[layer_idx]
+        layer_params = [p for p in layer_module.parameters() if p.requires_grad]
+        if layer_params:
+            param_groups.append({
+                "params": layer_params,
+                "lr": layer_lr,
+                "weight_decay": weight_decay,
+            })
+            for p in layer_params:
+                assigned_params.add(id(p))
+
+    # Remaining vision encoder params (embeddings, final layer norm, etc.) get base LR
+    remaining_params = [
+        p for p in vision_encoder.parameters()
+        if p.requires_grad and id(p) not in assigned_params
+    ]
+    if remaining_params:
+        param_groups.append({
+            "params": remaining_params,
+            "lr": base_lr,
+            "weight_decay": weight_decay,
+        })
+
+    # Classification head gets base LR
+    head_params = [p for p in classification_head.parameters() if p.requires_grad]
+    if head_params:
+        param_groups.append({
+            "params": head_params,
+            "lr": base_lr,
+            "weight_decay": weight_decay,
+        })
+
+    return param_groups
+
+
+def create_optimizer_and_scheduler(
+    param_groups: List[Dict],
+    num_training_steps: int,
+    warmup_steps: int = 100,
+) -> Tuple[AdamW, LambdaLR]:
+    """Create AdamW optimizer with cosine annealing and linear warmup.
+
+    Args:
+        param_groups: Parameter groups with per-group learning rates.
+        num_training_steps: Total number of optimizer steps (after grad accumulation).
+        warmup_steps: Number of linear warmup steps.
+
+    Returns:
+        Tuple of (optimizer, scheduler).
+    """
+    optimizer = AdamW(param_groups)
+
+    def lr_lambda(current_step: int) -> float:
+        if current_step < warmup_steps:
+            # Linear warmup
+            return float(current_step) / float(max(1, warmup_steps))
+        # Cosine annealing after warmup
+        progress = float(current_step - warmup_steps) / float(
+            max(1, num_training_steps - warmup_steps)
+        )
+        return max(0.0, 0.5 * (1.0 + math.cos(math.pi * progress)))
+
+    scheduler = LambdaLR(optimizer, lr_lambda)
+
+    return optimizer, scheduler
