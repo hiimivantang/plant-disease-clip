@@ -110,4 +110,28 @@
   - Each encoder layer has 16 parameter tensors (attention Q/K/V/out weights+biases, 2x layer norm weights+biases, 2x MLP weights+biases)
   - Remaining encoder params (not in encoder.layers) include patch embeddings and position embeddings — these get base LR
   - LambdaLR applies the lambda as a multiplier on the per-group lr, so warmup/cosine correctly scales each group's individual lr
+- torch.amp.autocast("cuda", enabled=False) is the correct way to disable AMP on non-CUDA devices
+- GradScaler should only be created for CUDA; on MPS/CPU skip it entirely and call optimizer.step() directly
+- DataLoader pin_memory should be True only for CUDA (not MPS)
+- num_workers=0 required for MPS devices (multiprocessing not well supported)
+---
+
+## 2026-02-23 - US-007
+- What was implemented
+  - train_one_epoch(): training loop with gradient accumulation, mixed precision (CUDA-only), tqdm progress bars
+  - validate(): validation loop with torch.no_grad(), tqdm progress bars
+  - train(): full training pipeline orchestrating data loading, model setup, optimizer creation, and epoch loop
+  - Mixed precision: torch.amp.autocast("cuda") + GradScaler on CUDA; disabled on MPS/CPU
+  - Per-epoch metrics: train_loss, val_loss, learning_rate, epoch_time
+  - num_workers auto-set to 0 for MPS devices
+  - Added imports: time, DataLoader, tqdm
+- Files changed
+  - finetune/train_siglip2.py (added train_one_epoch, validate, train functions; updated imports)
+  - prd.json (US-007 passes: true)
+- **Learnings for future iterations:**
+  - torch.amp.autocast works with device_type string "cuda" and enabled=bool to toggle; use_amp = device.type == "cuda" is a clean pattern
+  - GradScaler must be None-checked (not created) on non-CUDA to avoid errors
+  - scheduler.get_last_lr()[-1] returns the actual LR after lambda multiplier is applied
+  - drop_last=True on train_loader ensures consistent batch sizes for SupCon loss
+  - The train() function doesn't yet save checkpoints or accept CLI args — those are US-008 and US-009
 ---

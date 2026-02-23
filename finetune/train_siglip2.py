@@ -1,6 +1,7 @@
 import copy
 import math
 import os
+import time
 from typing import Dict, List, Tuple
 
 import torch
@@ -8,8 +9,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import LambdaLR
-from torch.utils.data import Dataset
+from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
+from tqdm import tqdm
 from PIL import Image
 from transformers import AutoImageProcessor, AutoModel
 
@@ -371,3 +373,275 @@ def create_optimizer_and_scheduler(
     scheduler = LambdaLR(optimizer, lr_lambda)
 
     return optimizer, scheduler
+
+
+# ====================================================
+# 8. Training and Validation Loops
+# ====================================================
+
+def train_one_epoch(
+    vision_encoder: nn.Module,
+    frozen_encoder: nn.Module,
+    classification_head: ClassificationHead,
+    supcon_loss_fn: SupConLoss,
+    optimizer: AdamW,
+    scheduler: LambdaLR,
+    train_loader: DataLoader,
+    device: torch.device,
+    grad_accum_steps: int = 8,
+    ce_weight: float = 0.5,
+    reg_lambda: float = 0.1,
+) -> float:
+    """Run one training epoch with gradient accumulation and optional mixed precision.
+
+    Args:
+        vision_encoder: Trainable SigLIP2 vision encoder.
+        frozen_encoder: Frozen copy for regularization loss.
+        classification_head: Linear head for cross-entropy loss.
+        supcon_loss_fn: Supervised contrastive loss module.
+        optimizer: AdamW optimizer with layer-wise LR.
+        scheduler: LR scheduler (warmup + cosine).
+        train_loader: Training data loader.
+        device: Target device.
+        grad_accum_steps: Number of gradient accumulation steps.
+        ce_weight: Weight for cross-entropy loss.
+        reg_lambda: Weight for regularization loss.
+
+    Returns:
+        Average training loss for the epoch.
+    """
+    vision_encoder.train()
+    classification_head.train()
+
+    use_amp = device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda") if use_amp else None
+
+    total_loss = 0.0
+    num_batches = 0
+    optimizer.zero_grad()
+
+    pbar = tqdm(train_loader, desc="Training", leave=False)
+    for batch_idx, (pixel_values, labels) in enumerate(pbar):
+        pixel_values = pixel_values.to(device)
+        labels = labels.to(device)
+
+        with torch.amp.autocast("cuda", enabled=use_amp):
+            embeddings = extract_embeddings(vision_encoder, pixel_values)
+            with torch.no_grad():
+                frozen_embeds = extract_embeddings(frozen_encoder, pixel_values)
+
+            loss, _, _, _ = compute_total_loss(
+                embeddings,
+                frozen_embeds,
+                labels,
+                classification_head,
+                supcon_loss_fn,
+                ce_weight=ce_weight,
+                reg_lambda=reg_lambda,
+            )
+            loss = loss / grad_accum_steps
+
+        if scaler is not None:
+            scaler.scale(loss).backward()
+        else:
+            loss.backward()
+
+        if (batch_idx + 1) % grad_accum_steps == 0 or (batch_idx + 1) == len(train_loader):
+            if scaler is not None:
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                optimizer.step()
+            scheduler.step()
+            optimizer.zero_grad()
+
+        total_loss += loss.item() * grad_accum_steps
+        num_batches += 1
+        pbar.set_postfix(loss=f"{loss.item() * grad_accum_steps:.4f}")
+
+    return total_loss / max(num_batches, 1)
+
+
+def validate(
+    vision_encoder: nn.Module,
+    frozen_encoder: nn.Module,
+    classification_head: ClassificationHead,
+    supcon_loss_fn: SupConLoss,
+    val_loader: DataLoader,
+    device: torch.device,
+    ce_weight: float = 0.5,
+    reg_lambda: float = 0.1,
+) -> float:
+    """Run validation loop.
+
+    Args:
+        vision_encoder: SigLIP2 vision encoder.
+        frozen_encoder: Frozen copy for regularization loss.
+        classification_head: Linear classification head.
+        supcon_loss_fn: Supervised contrastive loss module.
+        val_loader: Validation data loader.
+        device: Target device.
+        ce_weight: Weight for cross-entropy loss.
+        reg_lambda: Weight for regularization loss.
+
+    Returns:
+        Average validation loss.
+    """
+    vision_encoder.eval()
+    classification_head.eval()
+
+    total_loss = 0.0
+    num_batches = 0
+
+    pbar = tqdm(val_loader, desc="Validation", leave=False)
+    with torch.no_grad():
+        for pixel_values, labels in pbar:
+            pixel_values = pixel_values.to(device)
+            labels = labels.to(device)
+
+            embeddings = extract_embeddings(vision_encoder, pixel_values)
+            frozen_embeds = extract_embeddings(frozen_encoder, pixel_values)
+
+            loss, _, _, _ = compute_total_loss(
+                embeddings,
+                frozen_embeds,
+                labels,
+                classification_head,
+                supcon_loss_fn,
+                ce_weight=ce_weight,
+                reg_lambda=reg_lambda,
+            )
+
+            total_loss += loss.item()
+            num_batches += 1
+            pbar.set_postfix(loss=f"{loss.item():.4f}")
+
+    return total_loss / max(num_batches, 1)
+
+
+def train(
+    epochs: int = 10,
+    batch_size: int = 32,
+    lr: float = 5e-5,
+    data_dir: str = "kaggle-data",
+    grad_accum_steps: int = 8,
+    temperature: float = 0.07,
+    reg_lambda: float = 0.1,
+    ce_weight: float = 0.5,
+    lr_decay_factor: float = 0.8,
+    warmup_steps: int = 100,
+    num_workers: int = 4,
+) -> None:
+    """Full training pipeline.
+
+    Args:
+        epochs: Number of training epochs.
+        batch_size: Batch size per step.
+        lr: Base learning rate.
+        data_dir: Root data directory containing train/ and valid/ subdirs.
+        grad_accum_steps: Gradient accumulation steps.
+        temperature: SupCon loss temperature.
+        reg_lambda: Regularization loss weight.
+        ce_weight: Cross-entropy loss weight.
+        lr_decay_factor: Layer-wise LR decay factor.
+        warmup_steps: Number of LR warmup steps.
+        num_workers: DataLoader workers (auto-set to 0 for MPS).
+    """
+    device = get_device()
+    print(f"Using device: {device}")
+
+    # Auto-set num_workers to 0 for MPS (multiprocessing not well supported)
+    if device.type == "mps":
+        num_workers = 0
+        print("MPS detected: setting num_workers=0")
+
+    # Load normalization stats and create datasets
+    print("Loading SigLIP2 normalization stats...")
+    mean, std = get_siglip2_normalization()
+
+    train_transform = get_train_transform(mean, std)
+    val_transform = get_val_transform(mean, std)
+
+    train_dir = os.path.join(data_dir, "train")
+    val_dir = os.path.join(data_dir, "valid")
+
+    print(f"Loading training data from {train_dir}...")
+    train_dataset = PlantDiseaseDataset(train_dir, train_transform)
+    print(f"Loading validation data from {val_dir}...")
+    val_dataset = PlantDiseaseDataset(val_dir, val_transform)
+
+    num_classes = len(train_dataset.classes)
+    print(f"Found {len(train_dataset)} train / {len(val_dataset)} val samples across {num_classes} classes")
+
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=num_workers,
+        pin_memory=(device.type == "cuda"),
+        drop_last=True,
+    )
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=(device.type == "cuda"),
+    )
+
+    # Load model
+    print("Loading SigLIP2 vision encoder...")
+    vision_encoder, frozen_encoder = load_siglip2_vision_encoder(device)
+
+    # Create loss and classification head
+    supcon_loss_fn = SupConLoss(temperature=temperature).to(device)
+    classification_head = ClassificationHead(768, num_classes).to(device)
+
+    # Create optimizer and scheduler
+    param_groups = create_layerwise_param_groups(
+        vision_encoder, classification_head,
+        base_lr=lr, lr_decay_factor=lr_decay_factor,
+    )
+    num_training_steps = (len(train_loader) // grad_accum_steps) * epochs
+    optimizer, scheduler = create_optimizer_and_scheduler(
+        param_groups, num_training_steps, warmup_steps=warmup_steps,
+    )
+
+    print(f"\nStarting training for {epochs} epochs...")
+    print(f"  Batches per epoch: {len(train_loader)}")
+    print(f"  Optimizer steps per epoch: {len(train_loader) // grad_accum_steps}")
+    print(f"  Total optimizer steps: {num_training_steps}")
+    print()
+
+    best_val_loss = float("inf")
+
+    for epoch in range(1, epochs + 1):
+        epoch_start = time.time()
+
+        train_loss = train_one_epoch(
+            vision_encoder, frozen_encoder, classification_head,
+            supcon_loss_fn, optimizer, scheduler, train_loader, device,
+            grad_accum_steps=grad_accum_steps,
+            ce_weight=ce_weight, reg_lambda=reg_lambda,
+        )
+
+        val_loss = validate(
+            vision_encoder, frozen_encoder, classification_head,
+            supcon_loss_fn, val_loader, device,
+            ce_weight=ce_weight, reg_lambda=reg_lambda,
+        )
+
+        epoch_time = time.time() - epoch_start
+        current_lr = scheduler.get_last_lr()[-1]
+
+        improved = val_loss < best_val_loss
+        if improved:
+            best_val_loss = val_loss
+
+        print(
+            f"Epoch {epoch}/{epochs} | "
+            f"train_loss: {train_loss:.4f} | "
+            f"val_loss: {val_loss:.4f}{' *' if improved else ''} | "
+            f"lr: {current_lr:.2e} | "
+            f"time: {epoch_time:.1f}s"
+        )
