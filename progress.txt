@@ -110,6 +110,8 @@
   - Each encoder layer has 16 parameter tensors (attention Q/K/V/out weights+biases, 2x layer norm weights+biases, 2x MLP weights+biases)
   - Remaining encoder params (not in encoder.layers) include patch embeddings and position embeddings — these get base LR
   - LambdaLR applies the lambda as a multiplier on the per-group lr, so warmup/cosine correctly scales each group's individual lr
+- save_checkpoint() saves: epoch, vision_encoder_state_dict, optimizer_state_dict, scheduler_state_dict, train_loss, val_loss, config
+- Best model: siglip2_plant_best.pt; Final model: siglip2_plant_final.pt (both in output_dir, default "checkpoints")
 - torch.amp.autocast("cuda", enabled=False) is the correct way to disable AMP on non-CUDA devices
 - GradScaler should only be created for CUDA; on MPS/CPU skip it entirely and call optimizer.step() directly
 - DataLoader pin_memory should be True only for CUDA (not MPS)
@@ -134,4 +136,37 @@
   - scheduler.get_last_lr()[-1] returns the actual LR after lambda multiplier is applied
   - drop_last=True on train_loader ensures consistent batch sizes for SupCon loss
   - The train() function doesn't yet save checkpoints or accept CLI args — those are US-008 and US-009
+---
+
+## 2026-02-23 - US-008
+- What was implemented
+  - Added save_checkpoint() function that saves epoch, vision_encoder state_dict, optimizer state, scheduler state, train_loss, val_loss, and config dict
+  - Added output_dir parameter to train() (default "checkpoints"), auto-created via os.makedirs
+  - Best model saved as siglip2_plant_best.pt when validation loss improves
+  - Final model saved as siglip2_plant_final.pt after last epoch
+  - Config dict built at start of train() captures all hyperparameters for reproducibility
+- Files changed
+  - finetune/train_siglip2.py (added save_checkpoint function, updated train() with output_dir param and checkpointing logic)
+  - prd.json (US-008 passes: true)
+- **Learnings for future iterations:**
+  - torch.save() handles state_dicts and arbitrary dicts cleanly; no special serialization needed
+  - Config dict in checkpoint enables full reproducibility — include all hyperparameters
+  - os.makedirs with exist_ok=True is idempotent and safe to call every run
+  - Checkpointing section numbered as #8, training loops renumbered to #9
+---
+
+## 2026-02-23 - US-009
+- What was implemented
+  - Added `import argparse` and `main()` function with 12 CLI arguments via argparse
+  - All arguments match PRD defaults: --epochs (10), --batch-size (32), --lr (5e-5), --data-dir (kaggle-data), --output-dir (checkpoints), --grad-accum-steps (8), --temperature (0.07), --reg-lambda (0.1), --ce-weight (0.5), --lr-decay-factor (0.8), --warmup-steps (100), --num-workers (4)
+  - Added `if __name__ == "__main__": main()` block
+  - Added config printing at start of train() (prints all hyperparameters)
+  - Verified smoke test: args parse correctly, config prints, data loads, model loading starts
+- Files changed
+  - finetune/train_siglip2.py (added argparse import, main() function, __name__ block, config printing in train())
+  - prd.json (US-009 passes: true)
+- **Learnings for future iterations:**
+  - argparse converts --batch-size to args.batch_size (hyphen to underscore) automatically
+  - Smoke test with full dataset (70k samples) at batch_size=2 on MPS is impractical — verify startup correctness instead
+  - CLI section numbered as #10 after checkpointing (#8) and training loops (#9)
 ---

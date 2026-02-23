@@ -1,3 +1,4 @@
+import argparse
 import copy
 import math
 import os
@@ -609,6 +610,12 @@ def train(
         "num_workers": num_workers,
     }
 
+    # Print full configuration
+    print("\n=== Training Configuration ===")
+    for key, value in config.items():
+        print(f"  {key}: {value}")
+    print()
+
     # Auto-set num_workers to 0 for MPS (multiprocessing not well supported)
     if device.type == "mps":
         num_workers = 0
@@ -720,3 +727,47 @@ def train(
     )
     print(f"\nFinal model saved to {final_path}")
     print(f"Best validation loss: {best_val_loss:.4f}")
+
+
+# ====================================================
+# 10. CLI Arguments
+# ====================================================
+
+def main() -> None:
+    """Parse CLI arguments and launch training."""
+    parser = argparse.ArgumentParser(
+        description="Fine-tune SigLIP2 vision encoder on plant disease dataset"
+    )
+    parser.add_argument("--epochs", type=int, default=10, help="Number of training epochs (default: 10)")
+    parser.add_argument("--batch-size", type=int, default=32, help="Batch size per step (default: 32)")
+    parser.add_argument("--lr", type=float, default=5e-5, help="Base learning rate (default: 5e-5)")
+    parser.add_argument("--data-dir", type=str, default="kaggle-data", help="Root data directory (default: kaggle-data)")
+    parser.add_argument("--output-dir", type=str, default="checkpoints", help="Checkpoint output directory (default: checkpoints)")
+    parser.add_argument("--grad-accum-steps", type=int, default=8, help="Gradient accumulation steps (default: 8)")
+    parser.add_argument("--temperature", type=float, default=0.07, help="SupCon loss temperature (default: 0.07)")
+    parser.add_argument("--reg-lambda", type=float, default=0.1, help="Regularization loss weight (default: 0.1)")
+    parser.add_argument("--ce-weight", type=float, default=0.5, help="Cross-entropy loss weight (default: 0.5)")
+    parser.add_argument("--lr-decay-factor", type=float, default=0.8, help="Layer-wise LR decay factor (default: 0.8)")
+    parser.add_argument("--warmup-steps", type=int, default=100, help="LR warmup steps (default: 100)")
+    parser.add_argument("--num-workers", type=int, default=4, help="DataLoader workers (default: 4)")
+
+    args = parser.parse_args()
+
+    train(
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        lr=args.lr,
+        data_dir=args.data_dir,
+        output_dir=args.output_dir,
+        grad_accum_steps=args.grad_accum_steps,
+        temperature=args.temperature,
+        reg_lambda=args.reg_lambda,
+        ce_weight=args.ce_weight,
+        lr_decay_factor=args.lr_decay_factor,
+        warmup_steps=args.warmup_steps,
+        num_workers=args.num_workers,
+    )
+
+
+if __name__ == "__main__":
+    main()
