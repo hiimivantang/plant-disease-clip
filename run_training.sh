@@ -20,7 +20,7 @@ echo ""
 # Activate conda environment
 echo -e "${GREEN}✓${NC} Activating finetuning environment..."
 source ~/miniconda3/etc/profile.d/conda.sh
-conda activate test
+conda activate siglip2
 
 # Check if data exists
 if [ ! -d "kaggle-data/train" ]; then

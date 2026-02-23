@@ -38,8 +38,8 @@ cd plant-disease-clip
 
 2. Create and activate a conda environment:
 ```bash
-conda create -n finetuning python=3.9
-conda activate finetuning
+conda create -n siglip2 python=3.11 -y
+conda activate siglip2
 ```
 
 3. Install dependencies:

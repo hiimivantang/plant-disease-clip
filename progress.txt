@@ -1,0 +1,23 @@
+## Codebase Patterns
+- Directory naming convention uses triple underscores (___) to separate PlantName from DiseaseName
+- Conda environment activation pattern: `source ~/miniconda3/etc/profile.d/conda.sh && conda activate siglip2`
+- Training data lives in kaggle-data/train and kaggle-data/valid with class subdirectories
+- Python files are in finetune/ directory
+- No mypy/pyright config exists; typecheck = Python compilation check (py_compile)
+- run_training.sh is the main entry point for training
+
+---
+
+## 2026-02-23 - US-001
+- What was implemented
+  - Created new conda environment 'siglip2' with Python 3.11
+  - Updated run_training.sh to activate 'siglip2' instead of 'test'
+  - Updated README.md environment setup to reference siglip2 with Python 3.11
+- Files changed
+  - run_training.sh (line 23: conda activate siglip2)
+  - README.md (environment setup section)
+- **Learnings for future iterations:**
+  - Conda is available at ~/miniconda3/etc/profile.d/conda.sh
+  - The project has no formal typecheck config; basic py_compile is sufficient
+  - run_training.sh uses color-coded output with ANSI escape codes
+---
