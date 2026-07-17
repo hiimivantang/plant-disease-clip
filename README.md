@@ -82,6 +82,64 @@ with torch.no_grad():
 
 If you want to fine-tune your own model or modify the training process, continue with the sections below.
 
+## Deploying as an Embedding Endpoint
+
+The `deploy/` directory contains everything needed to serve the model as an image
+**embedding endpoint** on [Hugging Face Inference Endpoints](https://huggingface.co/inference-endpoints).
+The endpoint accepts a base64-encoded image and returns an **L2-normalized 768-dimensional
+embedding**, ready for cosine / inner-product similarity search (e.g. Milvus / Zilliz).
+
+```
+deploy/
+├── handler.py            # EndpointHandler: base64 image -> normalized 768-d embedding
+├── requirements.txt      # Endpoint container dependencies
+├── MODEL_CARD.md         # HuggingFace model card (front-matter + usage)
+├── verify_finetuned.py   # Sanity-check: confirm published weights differ from base CLIP
+└── test_endpoint.py      # Client for the live endpoint or the local handler
+```
+
+### Quick Start
+
+1. **(If publishing your own checkpoint)** Convert the fine-tuned open_clip checkpoint to
+   HuggingFace `CLIPModel` format. The converter self-verifies fidelity (cosine ≈ 1.0
+   against the original open_clip vision tower) and exits non-zero on any mismatch:
+   ```bash
+   python finetune/convert_to_hf.py \
+     --checkpoint checkpoints/supcon_clip_generalized_best.pt \
+     --out hf_export/plant-disease-clip-768dim
+   ```
+
+2. **Upload** the model, handler, and requirements to your model repo:
+   ```bash
+   huggingface-cli upload <user>/plant-disease-clip-768dim hf_export/plant-disease-clip-768dim .
+   huggingface-cli upload <user>/plant-disease-clip-768dim deploy/handler.py handler.py
+   huggingface-cli upload <user>/plant-disease-clip-768dim deploy/requirements.txt requirements.txt
+   ```
+
+3. **Create the endpoint**: on HuggingFace, go to your model → *Deploy → Inference Endpoints*,
+   select the **Custom** task and a **CPU** instance.
+
+4. **Test** the deployed endpoint:
+   ```bash
+   python deploy/test_endpoint.py \
+     --url https://<your-endpoint>.endpoints.huggingface.cloud \
+     --token hf_xxx \
+     --image kaggle-data/test/AppleScab3.JPG
+   ```
+
+### Request / Response Format
+
+```jsonc
+// Request
+{"inputs": "<base64-encoded-image>"}          // or a list for batching
+
+// Response
+{"embeddings": [[...768 floats...]], "dim": 768, "normalized": true}
+```
+
+Because embeddings are unit-normalized, use the **inner-product (IP)** metric in your vector
+database for exact cosine ranking.
+
 ## Dataset Structure
 
 The dataset follows a structured format in the `kaggle-data/` directory:

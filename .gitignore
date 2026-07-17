@@ -3,3 +3,6 @@ checkpoints/
 .claude/
 .env
 .ipynb_checkpoints/
+.omc/
+__pycache__/
+hf_export/
